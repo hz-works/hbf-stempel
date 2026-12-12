@@ -34,7 +34,9 @@
   #rTime { font-size: 20vw; font-weight: 800; line-height: 1.1; font-variant-numeric: tabular-nums; }
   #rNote { font-size: 4.5vw; opacity: .9; margin-top: 12px; }
   #status { position: fixed; left: 0; right: 0; bottom: 10px; font-size: 3.4vw; opacity: .7; }
-  #gear { position: fixed; top: 0; right: 0; width: 72px; height: 72px; }
+  #gear { position: fixed; top: 10px; right: 10px; width: 64px; height: 64px; border-radius: 50%;
+          display: flex; align-items: center; justify-content: center; font-size: 30px; opacity: .35; cursor: pointer; z-index: 5; }
+  #gear:active { opacity: .8; }
   button, input {
     font: inherit; font-size: 18px; border-radius: 12px; border: 0; padding: 14px 16px; width: 100%; margin-top: 10px;
   }
@@ -73,6 +75,16 @@
 </div>
 
 <!-- Einstellungen -->
+<!-- Schlüssel-Abfrage -->
+<div id="lock" class="screen">
+  <h2>🔒 Nur für den Chef</h2>
+  <label for="fLock">Geräte-Schlüssel</label>
+  <input id="fLock" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">
+  <button id="lockOk">Öffnen</button>
+  <button id="lockCancel" class="sec">Abbrechen</button>
+  <div id="lockMsg" style="min-height:22px;margin-top:12px;font-size:15px"></div>
+</div>
+
 <div id="setup" class="screen">
   <h2>Einstellungen</h2>
   <div style="opacity:.7;font-size:14px">Nur für den Chef</div>
@@ -88,14 +100,16 @@
   <div id="setMsg"></div>
 </div>
 
-<div id="gear"></div>
+<div id="gear" title="Einstellungen">⚙️</div>
 <div id="status"></div>
 
 <script>
 (function () {
   'use strict';
 
-  var VERSION = '1.1';
+  var VERSION = '1.2';
+  var MENU_IDLE_MS = 120000; // Schlüssel/Einstellungen schließen sich nach 2 Min. ohne Eingabe
+  var UPDATE_MS = 900000;    // alle 15 Min. nach neuer Version schauen
   var DOUBLE_MS = 120000;   // gleicher Anhänger innerhalb 2 Min. = ignorieren
   var SHOW_MS = 5000;       // Ergebnis-Anzeige
   var SEND_TIMEOUT = 20000;
@@ -124,7 +138,7 @@
   }
 
   function screen(id) {
-    ['idle', 'result', 'setup'].forEach(function (s) { $(s).classList.toggle('on', s === id); });
+    ['idle', 'result', 'setup', 'lock'].forEach(function (s) { $(s).classList.toggle('on', s === id); });
   }
 
   function status() {
@@ -169,6 +183,8 @@
 
   function idle() {
     clearTimeout(showTimer);
+    clearTimeout(menuTimer);
+    try { document.activeElement && document.activeElement.blur(); } catch (e) {}
     document.body.className = '';
     screen('idle');
     status();
@@ -290,25 +306,43 @@
   }
 
   // ---------- Einstellungen ----------
-  var taps = 0, tapTimer = null;
-  $('gear').addEventListener('click', function () {
-    taps++;
-    clearTimeout(tapTimer);
-    tapTimer = setTimeout(function () { taps = 0; }, 2500);
-    if (taps >= 5) { taps = 0; openSetup(); }
-  });
+  var menuTimer = null;
+  function menuOpen() { return $('setup').classList.contains('on') || $('lock').classList.contains('on'); }
+  function armMenuTimer() {
+    clearTimeout(menuTimer);
+    menuTimer = setTimeout(function () { if (menuOpen() && cfg.url && cfg.key) idle(); }, MENU_IDLE_MS);
+  }
+  ['fLock', 'fUrl', 'fKey', 'fTest'].forEach(function (id) { $(id).addEventListener('input', armMenuTimer); });
+
+  $('gear').addEventListener('click', openSetup);
 
   function openSetup() {
-    if (cfg.key) {
-      var k = window.prompt('Geräte-Schlüssel eingeben');
-      if (k === null) return;
-      if (k !== cfg.key) { show('err', '🔒', '', 'Falscher Schlüssel', '', '', 'err'); return; }
-    }
     clearTimeout(showTimer);
     document.body.className = '';
+    if (cfg.key) {
+      $('fLock').value = ''; $('lockMsg').textContent = '';
+      screen('lock');
+      armMenuTimer();
+      setTimeout(function () { try { $('fLock').focus(); } catch (e) {} }, 50);
+      return;
+    }
+    showSetup();
+  }
+
+  function showSetup() {
     $('fUrl').value = cfg.url; $('fKey').value = cfg.key; $('fTest').value = ''; $('setMsg').textContent = '';
     screen('setup');
+    armMenuTimer();
   }
+
+  function checkLock() {
+    if ($('fLock').value.trim() !== cfg.key) { $('lockMsg').textContent = '❌ Falscher Schlüssel'; $('fLock').value = ''; armMenuTimer(); return; }
+    $('fLock').value = '';
+    showSetup();
+  }
+  $('lockOk').addEventListener('click', checkLock);
+  $('fLock').addEventListener('keydown', function (e) { if (e.key === 'Enter') checkLock(); });
+  $('lockCancel').addEventListener('click', idle);
 
   $('saveBtn').addEventListener('click', function () {
     var url = $('fUrl').value.trim(), key = $('fKey').value.trim();
@@ -336,6 +370,14 @@
 
   // ---------- Start ----------
   if ('serviceWorker' in navigator) { navigator.serviceWorker.register('sw.js').catch(function () {}); }
+  function checkUpdate() {
+    if (busy || !$('idle').classList.contains('on') || !navigator.onLine) return;
+    fetch('./?u=' + Date.now(), { cache: 'no-store' }).then(function (r) { return r.ok ? r.text() : ''; }).then(function (t) {
+      var m = /var VERSION = '([^']+)'/.exec(t || '');
+      if (m && m[1] !== VERSION && !busy && $('idle').classList.contains('on')) location.reload();
+    }).catch(function () {});
+  }
+  setInterval(checkUpdate, UPDATE_MS);
   tick(); setInterval(tick, 1000);
   setInterval(flush, RETRY_MS);
   window.addEventListener('online', function () { status(); flush(); });
