@@ -1,0 +1,360 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#111827">
+<title>Stempeluhr</title>
+<style>
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+    background: #111827; color: #f9fafb;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    text-align: center; padding: 24px; user-select: none; overflow: hidden;
+    transition: background-color .15s;
+  }
+  body.ok      { background: #15803d; }
+  body.ende    { background: #1d4ed8; }
+  body.warn    { background: #b45309; }
+  body.err     { background: #b91c1c; }
+  .screen { display: none; width: 100%; max-width: 640px; }
+  .screen.on { display: block; }
+  #clock { font-size: 22vw; font-weight: 700; line-height: 1; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+  #date  { font-size: 5vw; opacity: .75; margin-top: 8px; }
+  #hint  { font-size: 6.5vw; margin-top: 9vh; font-weight: 600; }
+  #sub   { font-size: 4vw; opacity: .7; margin-top: 10px; }
+  #icon  { font-size: 26vw; line-height: 1; }
+  #rName { font-size: 12vw; font-weight: 800; margin-top: 12px; word-break: break-word; }
+  #rText { font-size: 7.5vw; font-weight: 600; margin-top: 10px; }
+  #rTime { font-size: 20vw; font-weight: 800; line-height: 1.1; font-variant-numeric: tabular-nums; }
+  #rNote { font-size: 4.5vw; opacity: .9; margin-top: 12px; }
+  #status { position: fixed; left: 0; right: 0; bottom: 10px; font-size: 3.4vw; opacity: .7; }
+  #gear { position: fixed; top: 0; right: 0; width: 72px; height: 72px; }
+  button, input {
+    font: inherit; font-size: 18px; border-radius: 12px; border: 0; padding: 14px 16px; width: 100%; margin-top: 10px;
+  }
+  input { background: #fff; color: #111; }
+  button { background: #2563eb; color: #fff; font-weight: 700; }
+  button.sec { background: #374151; }
+  #startBtn { font-size: 7vw; padding: 5vw; margin-top: 6vh; }
+  label { display: block; text-align: left; font-size: 15px; margin-top: 16px; opacity: .85; }
+  h2 { margin: 0 0 4px; font-size: 26px; }
+  #setMsg { min-height: 22px; margin-top: 12px; font-size: 15px; }
+  @media (min-width: 700px) {
+    #clock { font-size: 150px; } #date { font-size: 30px; } #hint { font-size: 40px; } #sub { font-size: 22px; }
+    #icon { font-size: 150px; } #rName { font-size: 76px; } #rText { font-size: 44px; } #rTime { font-size: 130px; }
+    #rNote { font-size: 26px; } #status { font-size: 16px; } #startBtn { font-size: 34px; padding: 26px; }
+  }
+</style>
+</head>
+<body>
+
+<!-- Leerlauf -->
+<div id="idle" class="screen on">
+  <div id="clock">--:--</div>
+  <div id="date"></div>
+  <div id="hint">Anhänger an die Rückseite halten</div>
+  <div id="sub"></div>
+  <button id="startBtn" style="display:none">▶ Stempeluhr starten</button>
+</div>
+
+<!-- Ergebnis -->
+<div id="result" class="screen">
+  <div id="icon"></div>
+  <div id="rName"></div>
+  <div id="rText"></div>
+  <div id="rTime"></div>
+  <div id="rNote"></div>
+</div>
+
+<!-- Einstellungen -->
+<div id="setup" class="screen">
+  <h2>Einstellungen</h2>
+  <div style="opacity:.7;font-size:14px">Nur für den Chef</div>
+  <label for="fUrl">Adresse (Webhook)</label>
+  <input id="fUrl" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://…">
+  <label for="fKey">Geräte-Schlüssel</label>
+  <input id="fKey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">
+  <button id="saveBtn">Speichern</button>
+  <label for="fTest">Test ohne Anhänger (Nummer frei wählen)</label>
+  <input id="fTest" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="z. B. TEST-1">
+  <button id="testBtn" class="sec">Test-Stempel senden</button>
+  <button id="closeBtn" class="sec">Schließen</button>
+  <div id="setMsg"></div>
+</div>
+
+<div id="gear"></div>
+<div id="status"></div>
+
+<script>
+(function () {
+  'use strict';
+
+  var VERSION = '1.0';
+  var DOUBLE_MS = 120000;   // gleicher Anhänger innerhalb 2 Min. = ignorieren
+  var SHOW_MS = 5000;       // Ergebnis-Anzeige
+  var SEND_TIMEOUT = 20000;
+  var RETRY_MS = 30000;
+
+  var $ = function (id) { return document.getElementById(id); };
+  var store = {
+    get: function (k, d) { try { var v = localStorage.getItem(k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+    set: function (k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch (e) {} }
+  };
+
+  var cfg = store.get('cfg', { url: '', key: '' });
+  var queue = store.get('queue', []);
+  var names = store.get('names', {});
+  var lastSeen = {};
+  var busy = false, showTimer = null, scanning = false, wake = null, audio = null;
+
+  // ---------- Anzeige ----------
+  function pad(n) { return (n < 10 ? '0' : '') + n; }
+  function hhmm(d) { return pad(d.getHours()) + ':' + pad(d.getMinutes()); }
+
+  function tick() {
+    var d = new Date();
+    $('clock').textContent = hhmm(d);
+    $('date').textContent = d.toLocaleDateString('de-DE', { weekday: 'long', day: '2-digit', month: '2-digit', year: 'numeric' });
+  }
+
+  function screen(id) {
+    ['idle', 'result', 'setup'].forEach(function (s) { $(s).classList.toggle('on', s === id); });
+  }
+
+  function status() {
+    var parts = [];
+    if (!cfg.url || !cfg.key) parts.push('⚠️ nicht eingerichtet');
+    if (!navigator.onLine) parts.push('⚠️ kein Internet');
+    if (queue.length) parts.push('⏳ ' + queue.length + ' Stempel warten');
+    if (!('NDEFReader' in window)) parts.push('⚠️ NFC hier nicht möglich (nur Chrome auf Android)');
+    else if (!scanning) parts.push('⚠️ Leser aus');
+    parts.push('v' + VERSION);
+    $('status').textContent = parts.join(' · ');
+  }
+
+  function beep(kind) {
+    try {
+      audio = audio || new (window.AudioContext || window.webkitAudioContext)();
+      var tones = kind === 'ok' ? [880, 1320] : kind === 'warn' ? [660, 660] : [220, 180];
+      tones.forEach(function (f, i) {
+        var o = audio.createOscillator(), g = audio.createGain();
+        o.frequency.value = f; o.type = 'sine';
+        g.gain.value = 0.25;
+        o.connect(g); g.connect(audio.destination);
+        var t = audio.currentTime + i * 0.16;
+        o.start(t); o.stop(t + 0.14);
+      });
+    } catch (e) {}
+    try { if (navigator.vibrate) navigator.vibrate(kind === 'err' ? [200, 100, 200] : 120); } catch (e) {}
+  }
+
+  function show(cls, icon, name, text, time, note, sound) {
+    clearTimeout(showTimer);
+    document.body.className = cls;
+    $('icon').textContent = icon;
+    $('rName').textContent = name || '';
+    $('rText').textContent = text || '';
+    $('rTime').textContent = time || '';
+    $('rNote').textContent = note || '';
+    screen('result');
+    beep(sound);
+    showTimer = setTimeout(idle, SHOW_MS);
+  }
+
+  function idle() {
+    clearTimeout(showTimer);
+    document.body.className = '';
+    screen('idle');
+    status();
+  }
+
+  // ---------- Senden ----------
+  function send(item) {
+    var ctrl = new AbortController();
+    var timer = setTimeout(function () { ctrl.abort(); }, SEND_TIMEOUT);
+    var body = new URLSearchParams();
+    body.set('uid', item.uid);
+    body.set('ts', item.ts);
+    body.set('id', item.id);
+    body.set('key', cfg.key);
+    body.set('offline', item.offline ? '1' : '0');
+    return fetch(cfg.url, { method: 'POST', body: body, signal: ctrl.signal, cache: 'no-store' })
+      .then(function (r) {
+        clearTimeout(timer);
+        if (!r.ok) { var e = new Error('HTTP ' + r.status); e.http = r.status; throw e; }
+        return r.json();
+      }, function (e) { clearTimeout(timer); e.net = true; throw e; });
+  }
+
+  function enqueue(item) {
+    item.offline = true;
+    queue.push(item);
+    store.set('queue', queue);
+    status();
+  }
+
+  var flushing = false;
+  function flush() {
+    if (flushing || busy || !queue.length || !cfg.url || !cfg.key) return;
+    flushing = true;
+    var item = queue[0];
+    send(item).then(function (res) {
+      if (res && res.name) { names[item.uid] = res.name; store.set('names', names); }
+      queue.shift(); store.set('queue', queue);
+      flushing = false; status();
+      if (queue.length) setTimeout(flush, 500);
+    }).catch(function (e) {
+      flushing = false;
+      // Vom Server abgelehnt (z. B. falscher Schlüssel): nicht endlos blockieren, aber behalten
+      status();
+    });
+  }
+
+  function stamp(uid) {
+    uid = String(uid || '').toUpperCase().replace(/[^0-9A-Z-]/g, '');
+    if (!uid) return;
+    if ($('setup').classList.contains('on')) { $('fTest').value = uid; $('setMsg').textContent = 'Anhänger gelesen: ' + uid; return; }
+    if (!cfg.url || !cfg.key) { show('err', '⚙️', '', 'Gerät nicht eingerichtet', '', 'Bitte Chef informieren', 'err'); return; }
+
+    var now = Date.now();
+    if (lastSeen[uid] && now - lastSeen[uid] < DOUBLE_MS) {
+      show('warn', '✋', names[uid] || '', 'Bereits erfasst', '', 'Einmal halten reicht', 'warn');
+      return;
+    }
+    if (busy) return;
+    busy = true;
+    lastSeen[uid] = now;
+
+    var d = new Date(now);
+    var item = { uid: uid, ts: d.toISOString(), id: uid + '-' + now, offline: false };
+    document.body.className = '';
+    $('icon').textContent = '⏳'; $('rName').textContent = names[uid] || ''; $('rText').textContent = 'Einen Moment …';
+    $('rTime').textContent = ''; $('rNote').textContent = '';
+    screen('result');
+
+    send(item).then(function (res) {
+      busy = false;
+      res = res || {};
+      if (res.name) { names[uid] = res.name; store.set('names', names); }
+      var zeit = res.zeit || hhmm(d);
+      if (res.status === 'start') show('ok', '✅', res.name, 'Arbeitsbeginn', zeit, res.text || '', 'ok');
+      else if (res.status === 'ende') show('ende', '👋', res.name, 'Arbeitsende', zeit, res.text || '', 'ok');
+      else if (res.status === 'unbekannt') { delete lastSeen[uid]; show('err', '❓', '', 'Unbekannter Anhänger', '', res.text || 'Bitte Chef informieren', 'err'); }
+      else if (res.status === 'doppelt') show('warn', '✋', res.name, 'Bereits erfasst', '', res.text || '', 'warn');
+      else { delete lastSeen[uid]; show('err', '⚠️', res.name || '', res.text || 'Fehler', '', 'Bitte Chef informieren', 'err'); }
+      flush();
+    }).catch(function (e) {
+      busy = false;
+      if (e && e.http && e.http >= 400 && e.http < 500) {
+        delete lastSeen[uid];
+        show('err', '⚠️', '', 'Gerät nicht angemeldet', '', 'Bitte Chef informieren (' + e.http + ')', 'err');
+        return;
+      }
+      enqueue(item);
+      show('warn', '💾', names[uid] || '', 'Gespeichert', hhmm(d), 'Kein Internet – wird automatisch nachgesendet', 'warn');
+    });
+  }
+
+  // ---------- NFC ----------
+  function startScan() {
+    if (!('NDEFReader' in window)) { status(); return Promise.resolve(false); }
+    var reader = new NDEFReader();
+    return reader.scan().then(function () {
+      scanning = true;
+      $('startBtn').style.display = 'none';
+      $('hint').style.display = '';
+      reader.onreading = function (ev) { stamp(ev.serialNumber); };
+      reader.onreadingerror = function () {
+        show('err', '🔄', '', 'Nicht gelesen', '', 'Anhänger noch einmal ruhig dranhalten', 'err');
+      };
+      status();
+      return true;
+    }).catch(function () {
+      scanning = false;
+      $('startBtn').style.display = '';
+      $('hint').style.display = 'none';
+      status();
+      return false;
+    });
+  }
+
+  function keepAwake() {
+    if (!('wakeLock' in navigator)) return;
+    navigator.wakeLock.request('screen').then(function (w) { wake = w; }).catch(function () {});
+  }
+
+  // ---------- Einstellungen ----------
+  var taps = 0, tapTimer = null;
+  $('gear').addEventListener('click', function () {
+    taps++;
+    clearTimeout(tapTimer);
+    tapTimer = setTimeout(function () { taps = 0; }, 2500);
+    if (taps >= 5) { taps = 0; openSetup(); }
+  });
+
+  function openSetup() {
+    if (cfg.key) {
+      var k = window.prompt('Geräte-Schlüssel eingeben');
+      if (k === null) return;
+      if (k !== cfg.key) { show('err', '🔒', '', 'Falscher Schlüssel', '', '', 'err'); return; }
+    }
+    clearTimeout(showTimer);
+    document.body.className = '';
+    $('fUrl').value = cfg.url; $('fKey').value = cfg.key; $('fTest').value = ''; $('setMsg').textContent = '';
+    screen('setup');
+  }
+
+  $('saveBtn').addEventListener('click', function () {
+    var url = $('fUrl').value.trim(), key = $('fKey').value.trim();
+    if (!/^https:\/\/.+/.test(url)) { $('setMsg').textContent = '❌ Adresse muss mit https:// beginnen'; return; }
+    if (key.length < 8) { $('setMsg').textContent = '❌ Schlüssel zu kurz (mind. 8 Zeichen)'; return; }
+    cfg = { url: url, key: key }; store.set('cfg', cfg);
+    $('setMsg').textContent = '✅ Gespeichert';
+    status();
+  });
+
+  $('testBtn').addEventListener('click', function () {
+    var uid = $('fTest').value.trim();
+    if (!uid) { $('setMsg').textContent = '❌ Bitte eine Test-Nummer eingeben'; return; }
+    if (!cfg.url || !cfg.key) { $('setMsg').textContent = '❌ Erst Adresse und Schlüssel speichern'; return; }
+    screen('idle');
+    delete lastSeen[uid.toUpperCase()];
+    stamp(uid);
+  });
+
+  $('closeBtn').addEventListener('click', idle);
+
+  $('startBtn').addEventListener('click', function () {
+    beep('ok'); keepAwake(); startScan();
+  });
+
+  // ---------- Start ----------
+  tick(); setInterval(tick, 1000);
+  setInterval(flush, RETRY_MS);
+  window.addEventListener('online', function () { status(); flush(); });
+  window.addEventListener('offline', status);
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible') { keepAwake(); if (!scanning) autoStart(); flush(); }
+  });
+
+  function autoStart() {
+    if (!('NDEFReader' in window)) { $('hint').textContent = 'NFC hier nicht möglich'; $('sub').textContent = 'Diese Seite läuft nur in Chrome auf dem Laden-Handy.'; status(); return; }
+    var p = navigator.permissions && navigator.permissions.query ? navigator.permissions.query({ name: 'nfc' }) : Promise.reject();
+    p.then(function (r) {
+      if (r.state === 'granted') { keepAwake(); startScan(); }
+      else { $('startBtn').style.display = ''; $('hint').style.display = 'none'; status(); }
+    }).catch(function () { $('startBtn').style.display = ''; $('hint').style.display = 'none'; status(); });
+  }
+
+  if (!cfg.url || !cfg.key) { screen('setup'); }
+  autoStart();
+  status();
+  flush();
+})();
+</script>
+</body>
+</html>
