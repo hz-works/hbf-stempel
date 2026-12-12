@@ -5,6 +5,8 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
 <meta name="robots" content="noindex, nofollow">
 <meta name="theme-color" content="#111827">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
 <title>Stempeluhr</title>
 <style>
   * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
@@ -93,7 +95,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '1.0';
+  var VERSION = '1.1';
   var DOUBLE_MS = 120000;   // gleicher Anhänger innerhalb 2 Min. = ignorieren
   var SHOW_MS = 5000;       // Ergebnis-Anzeige
   var SEND_TIMEOUT = 20000;
@@ -333,6 +335,7 @@
   });
 
   // ---------- Start ----------
+  if ('serviceWorker' in navigator) { navigator.serviceWorker.register('sw.js').catch(function () {}); }
   tick(); setInterval(tick, 1000);
   setInterval(flush, RETRY_MS);
   window.addEventListener('online', function () { status(); flush(); });
