@@ -105,7 +105,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '1.4';
+  var VERSION = '1.5';
   var MENU_IDLE_MS = 120000; // Schlüssel/Einstellungen schließen sich nach 2 Min. ohne Eingabe
   var UPDATE_MS = 900000;    // alle 15 Min. nach neuer Version schauen
   var DOUBLE_MS = 120000;   // gleicher Anhänger innerhalb 2 Min. = ignorieren
@@ -401,6 +401,27 @@
   document.addEventListener('pointerdown', function () { trapHistory(); guardBack(); }, true);
   guardBack();
   window.__backCount = function () { return backCount; };
+
+  // ---------- Puls an den Wächter (v1.5) ----------
+  // Alle 5 Min. meldet die Seite „ich bin bereit“ an n8n (Adresse + „-puls“). Bleibt der Puls aus, warnt n8n den Chef.
+  var PULSE_MS = 300000;
+  function pulse() {
+    if (!cfg.url || !cfg.key) return;
+    try {
+      var body = new URLSearchParams();
+      body.set('key', cfg.key);
+      body.set('v', VERSION);
+      body.set('scan', scanning ? '1' : '0');
+      body.set('vis', document.visibilityState === 'visible' ? '1' : '0');
+      body.set('q', String(queue.length));
+      body.set('ts', new Date().toISOString());
+      fetch(cfg.url.replace(/\/+$/, '') + '-puls', { method: 'POST', body: body, mode: 'no-cors', cache: 'no-store', keepalive: true }).catch(function () {});
+    } catch (e) {}
+  }
+  setInterval(pulse, PULSE_MS);
+  setTimeout(pulse, 8000);
+  document.addEventListener('visibilitychange', function () { setTimeout(pulse, 3000); });
+  window.addEventListener('online', function () { setTimeout(pulse, 3000); });
 
   // ---------- Start ----------
   if ('serviceWorker' in navigator) { navigator.serviceWorker.register('sw.js').catch(function () {}); }

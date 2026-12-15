@@ -1,7 +1,7 @@
-// Stempeluhr – Service Worker v1.4
+// Stempeluhr – Service Worker v1.5
 // Nur die eigene Seite (GET, gleiche Adresse): zuerst Internet, bei Ausfall die gespeicherte Kopie.
 // Stempel an n8n (POST, andere Adresse) werden NICHT angefasst.
-var CACHE = 'stempeluhr-v1.4';
+var CACHE = 'stempeluhr-v1.5';
 var FILES = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', function (e) {
