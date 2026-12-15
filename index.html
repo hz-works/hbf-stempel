@@ -105,7 +105,7 @@
 (function () {
   'use strict';
 
-  var VERSION = '1.3';
+  var VERSION = '1.4';
   var MENU_IDLE_MS = 120000; // Schlüssel/Einstellungen schließen sich nach 2 Min. ohne Eingabe
   var UPDATE_MS = 900000;    // alle 15 Min. nach neuer Version schauen
   var DOUBLE_MS = 120000;   // gleicher Anhänger innerhalb 2 Min. = ignorieren
@@ -371,6 +371,36 @@
   $('startBtn').addEventListener('click', function () {
     beep('ok'); keepAwake(); startScan();
   });
+
+  // ---------- Zurück-Taste abfangen (v1.4) ----------
+  // Im angehefteten Modus würde „Zurück“ die App schließen → Handy hängt am Startbild.
+  // 1) CloseWatcher (Chrome Android): fängt jede Zurück-Geste ab, danach sofort neu anlegen.
+  // 2) Reserve: Verlaufs-Eintrag, der bei „Zurück“ sofort neu gesetzt wird.
+  var backCount = 0, cw = null;
+  function onBack() {
+    backCount++;
+    if (menuOpen()) idle();
+  }
+  function guardBack() {
+    if (cw || !('CloseWatcher' in window)) return;
+    try {
+      cw = new CloseWatcher();
+      cw.onclose = function () { cw = null; onBack(); setTimeout(guardBack, 0); };
+    } catch (e) { cw = null; }
+  }
+  function trapHistory() {
+    try { if (!history.state || history.state.sb !== 1) history.pushState({ sb: 1 }, ''); } catch (e) {}
+  }
+  try { history.replaceState({ sb: 0 }, ''); } catch (e) {}
+  trapHistory();
+  window.addEventListener('popstate', function () {
+    trapHistory();
+    if (!('CloseWatcher' in window)) onBack();
+  });
+  // Jede Berührung gibt Chrome eine „echte“ Nutzeraktion → Schutz erneuern
+  document.addEventListener('pointerdown', function () { trapHistory(); guardBack(); }, true);
+  guardBack();
+  window.__backCount = function () { return backCount; };
 
   // ---------- Start ----------
   if ('serviceWorker' in navigator) { navigator.serviceWorker.register('sw.js').catch(function () {}); }
